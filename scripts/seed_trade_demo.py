@@ -22,15 +22,25 @@ def main():
 
     if not settings.DATABASE_URL.startswith("sqlite:"):
         raise SystemExit("Demo seed only supports a local SQLite development database.")
-    credentials = root / ".local" / "trade-demo-accounts.json"
+    account_file = "e2e-accounts.json" if settings.DATABASE_URL.endswith("/dev.e2e.db") else "trade-demo-accounts.json"
+    credentials = root / ".local" / account_file
     with SessionLocal() as db:
         if db.query(User).filter(User.student_no == "trade_demo_admin").first():
             print(f"Demo already exists. Local credentials: {credentials}")
             return
         accounts = []
         users = {}
+        # 便携演示包使用固定账号，重新解压后仍可使用同一组学号/密码答辩。
+        fixed_passwords = {
+            "admin": "Demo!q00oehbG13RWT-1_",
+            "finder": "Demo!oYrfODun6uVUJ5I5",
+            "buyer": "Demo!X02CP3yYIAQXYYHu",
+        }
         for name, role in [("admin", 1), ("finder", 0), ("buyer", 0)]:
-            password = "Demo!" + secrets.token_urlsafe(12)
+            if account_file == "trade-demo-accounts.json":
+                password = fixed_passwords[name]
+            else:
+                password = "Demo!" + secrets.token_urlsafe(12)
             user = User(student_no=f"trade_demo_{name}", phone=f"demo-{secrets.token_hex(6)}",
                         real_name=f"转售演示{name}", password_hash=hash_password(password), role=role)
             db.add(user)

@@ -45,8 +45,9 @@ def main():
     sys.path.insert(0, str(root))
     from app.core.config import settings
     from app.core.database import SessionLocal
-    from app.models import FoundItem, User
+    from app.models import Category, FoundItem, LostItem, MatchRecord, User
     from app.models.trade import utcnow
+    from app.services import match_service
     from app.services.circulation_service import CirculationService
 
     if not settings.DATABASE_URL.startswith("sqlite:"):
@@ -62,8 +63,10 @@ def main():
     with SessionLocal() as db:
         finder = db.query(User).filter_by(student_no="trade_demo_finder").one_or_none()
         admin = db.query(User).filter_by(student_no="trade_demo_admin").one_or_none()
-        if finder is None or admin is None:
+        buyer = db.query(User).filter_by(student_no="trade_demo_buyer").one_or_none()
+        if finder is None or admin is None or buyer is None:
             raise SystemExit("Run scripts/seed_trade_demo.py first.")
+        category_ids = {c.name: c.id for c in db.query(Category).all()}
         for kind, category, title, price, stage, description in entries:
             marker = f"[SHOWCASE_{kind}]"
             if db.query(FoundItem).filter(FoundItem.description.contains(marker)).first():
@@ -72,7 +75,12 @@ def main():
             illustration(upload / filename, kind)
             now = utcnow()
             start = now if stage == "claiming" else now - timedelta(days=settings.CLAIM_PERIOD_DAYS + 1)
-            found = FoundItem(finder_id=finder.id, category_name=category, images=[f"/uploads/{filename}"],
+            # 补全类目/标签/地点字段：否则匹配召回（同类目或共享物品名词标签）找不到预置拾物。
+            tags = [category] + (["图书馆"] if kind == "bottle" else [])
+            found = FoundItem(finder_id=finder.id, category_id=category_ids.get(category),
+                              category_name=category, tags=tags,
+                              location="图书馆" if kind == "bottle" else None,
+                              images=[f"/uploads/{filename}"],
                               description=f"{description} 【虚构演示物品，图片为示意插图】{marker}", keep_status=0,
                               publicized_at=start, claim_deadline_at=start + timedelta(days=settings.CLAIM_PERIOD_DAYS),
                               expires_at=now + timedelta(days=max(90, settings.CLAIM_PERIOD_DAYS)))
@@ -89,10 +97,63 @@ def main():
                 if price:
                     product.price = Decimal(price)
                     product.disposal_basis = "本地虚构演示数据，仅用于展示转售流程。"
+                # 会话配置为 autoflush=False，approve 内部以 populate_existing 重读商品行；
+                # 若不在审核前落盘，内存中刚填的价格/卖家会被旧快照覆盖而校验失败。
+                db.flush()
                 if stage == "on_sale":
                     service.approve(product.id, admin)
             db.commit()
             print(f"Added {title}: source={found.id}, stage={stage}")
+
+        # 预置“认领中”的交接演示匹配：buyer 的失物 ↔ finder 的公示期水杯。
+        # 新解压的便携包首次启动后，双方登录即可在“交接确认”直接演示双码验证。
+        bottle = db.query(FoundItem).filter(FoundItem.description.contains("[SHOWCASE_bottle]")).first()
+        if bottle is not None and (bottle.category_id is None or not bottle.tags or not bottle.location):
+            bottle.category_id = bottle.category_id or category_ids.get("水杯")
+            bottle.tags = bottle.tags or ["水杯", "图书馆"]
+            bottle.location = bottle.location or "图书馆"
+            db.commit()
+        if bottle is not None and bottle.claim_deadline_at is not None and bottle.claim_deadline_at <= utcnow():
+            # 如果旧库中水杯公示期已过，则重新打开认领窗口，保证交接演示可用。
+            bottle.claim_deadline_at = utcnow() + timedelta(days=settings.CLAIM_PERIOD_DAYS)
+            bottle.publicized_at = utcnow()
+            bottle.status = 0
+            db.commit()
+        existing_lost = (
+            db.query(LostItem)
+            .filter(LostItem.publisher_id == buyer.id, LostItem.title == "图书馆丢失的水杯")
+            .first()
+        )
+        if bottle is not None and existing_lost is None:
+            now = utcnow()
+            lost = LostItem(
+                publisher_id=buyer.id,
+                category_id=category_ids.get("水杯"),
+                category_name="水杯",
+                title="图书馆丢失的水杯",
+                description="在图书馆丢了一个水杯，杯身浅色，带贴纸",
+                images=[],
+                tags=["图书馆", "水杯", "内含:书"],
+                location="图书馆",
+                status=2,  # 待认领（与认领后的状态一致）
+                expires_at=now + timedelta(days=90),
+            )
+            db.add(lost)
+            db.flush()
+            match_service.USE_WORDNET = False
+            score = round(float(match_service.MatchService().score(lost, bottle)), 2)
+            db.add(
+                MatchRecord(
+                    lost_id=lost.id,
+                    found_id=bottle.id,
+                    match_score=score,
+                    status=1,  # 认领中，可直接进入交接确认
+                    flow_type=0,
+                    claim_reason="杯身浅色并带有贴纸，在图书馆丢失，申请认领。",
+                )
+            )
+            db.commit()
+            print(f"Added handover demo match: lost={lost.id}, found={bottle.id}, score={score}")
 
 
 if __name__ == "__main__":

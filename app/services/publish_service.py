@@ -52,7 +52,7 @@ from app.services import audit_service
 from app.services.category_service import same_family
 from app.services.circulation_guard import claim_lane_open, ensure_claim_lane, excluded_found_ids, lock_found, retire_draft
 from app.services.match_service import MatchService
-from app.services.recognition_service import enqueue_yolo
+from app.services.recognition_service import enqueue_clip, enqueue_yolo
 from app.services.tagging_service import NOUN_SET, TaggingService
 from app.utils import storage as storage_util
 from app.utils.image_validator import validate_images
@@ -228,9 +228,12 @@ class PublishService:
             item_type, item.id, owner_id, vision_result, item.category_name
         )
         if item_type == "lost":
-            self._reverse_match_lost(item)
+            created = self._reverse_match_lost(item)
         else:
-            self._reverse_match_found(item)
+            created = self._reverse_match_found(item)
+        # The worker commits matches, item status and the follow-up job together.
+        if created:
+            enqueue_clip(self.db, [m.id for m in created], commit=False)
 
     # ---------------- 失物发布 ----------------
     def publish_lost(

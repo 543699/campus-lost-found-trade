@@ -4,8 +4,8 @@
 固定三键 `{category_id, label, confidence}`，对上层零侵入。
 
 实现要点：
-- 双分支推理（COCO 11 类 + YOLO-World 零样本），合并择优。
-- **YOLO-World 激活契约（论文论述项）**：仅当某分类 ``recognition_mode==1`` 且
+- SmartFind 联合模式下同时参考 22 类模型、World 和 CLIP。其他模式保留双分支择优。
+- **YOLO-World 激活契约（论文论述项）**：除 SmartFind 内置提示词外，仅当某分类 ``recognition_mode==1`` 且
   ``yolo_prompt`` 非空时，``_build_category_map`` 才会收集该 prompt，``_load_world``
   才会加载 YOLO-World 并对该 prompt 做零样本检测并融合进 ``predict()``。
   当前 seed 全 ``mode=0`` → ``_world_prompts==[]`` → 分支休眠（详见 app/core/seed.py 注释）。
@@ -16,6 +16,8 @@
   + `confidence=0.0` + label（来自分类表），`category_id` 永远落在活跃集合内。
 """
 from __future__ import annotations
+
+from app.core.smartfind import CLASS_IDS, LABELS, PROMPTS, WORLD_PROMPTS, choose_prediction
 
 import io
 import logging
@@ -73,7 +75,11 @@ class VisionService:
             from ultralytics import YOLO  # type: ignore
 
             path = self._resolve_path(settings.YOLO_COCO_MODEL)
-            self._coco_model = YOLO(path)
+            model = YOLO(path)
+            if settings.YOLO_COCO_MODEL == "smartfind.pt":
+                if model.names != {i: label for i, (label, _) in enumerate(LABELS)}:
+                    raise ValueError("SmartFind 类别与模型不一致")
+            self._coco_model = model
             logger.info("[vision] COCO 模型加载成功: %s", path)
         except Exception as exc:
             self._coco_model = None
@@ -90,6 +96,11 @@ class VisionService:
             path = self._resolve_path(settings.YOLO_WORLD_MODEL)
             self._world_model = YOLO(path)
             # 固化校园专属零样本提示词（顺序即 set_classes 顺序）
+            if settings.SMARTFIND_WORLD_ENABLED and settings.YOLO_COCO_MODEL == "smartfind.pt":
+                from app.services.clip_service import LocalTextEncoder
+
+                # Ultralytics 8.3.180 accepts a cached text encoder for set_classes.
+                self._world_model.model.clip_model = LocalTextEncoder()
             self._world_model.set_classes(self._world_prompts)
             logger.info("[vision] YOLO-World 模型加载成功: %s", path)
         except Exception as exc:
@@ -118,6 +129,12 @@ class VisionService:
         for cid, name, yolo_class_id, mode, prompt, is_active in rows:
             if int(is_active) == 1:
                 active.append((int(cid), name))
+            if settings.YOLO_COCO_MODEL == "smartfind.pt":
+                if not is_active:
+                    continue
+                yolo_class_id = CLASS_IDS.get(name)
+                if settings.SMARTFIND_WORLD_ENABLED and name in WORLD_PROMPTS:
+                    mode, prompt = 1, WORLD_PROMPTS[name]
             if int(mode) == 0 and yolo_class_id is not None:
                 coco_map[int(yolo_class_id)] = (int(cid), name)
             elif int(mode) == 1 and prompt:
@@ -170,14 +187,28 @@ class VisionService:
             logger.warning("[vision] 图片解码失败，走降级: %s", exc)
             return self._fallback()
 
-        best: Optional[tuple[int, str, float]] = None
+        if settings.YOLO_COCO_MODEL == "smartfind.pt" and all(
+            low == high for low, high in img.getextrema()
+        ):
+            return self._fallback()
+
         coco = self._predict_coco(img)
         world = self._predict_world(img)
-        for cand in (coco, world):
-            if cand is None:
-                continue
-            if best is None or cand[2] > best[2]:
-                best = cand
+        semantic = None
+        if settings.YOLO_COCO_MODEL == "smartfind.pt" and settings.SMARTFIND_WORLD_ENABLED:
+            try:
+                from app.services.clip_service import classify_image
+
+                labels = {PROMPTS.get(name, LABELS[i][0].replace("-", " ")): (cid, name)
+                          for i, (cid, name) in self._coco_map.items()}
+                labels.update(self._world_map)
+                ranked = classify_image(img, list(labels))
+                if ranked:
+                    index, score = ranked
+                    semantic = (*list(labels.values())[index], score)
+            except Exception as exc:
+                logger.warning("[vision] CLIP 分类不可用，回退检测结果: %s", exc)
+        best = choose_prediction(coco, world, semantic)
 
         if best is None:
             return self._fallback()

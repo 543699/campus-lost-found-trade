@@ -70,6 +70,7 @@ class Settings(BaseSettings):
     YOLO_FALLBACK_CATEGORY_ID: int = 0
     # 权重文件名（落 YOLO_MODEL_DIR）
     YOLO_COCO_MODEL: str = "best.pt"           # 用户训练 11 类校园失物模型（替代通用 COCO）
+    SMARTFIND_WORLD_ENABLED: bool = False
     YOLO_WORLD_MODEL: str = "yolov8s-world.pt" # YOLO-World 零样本模型
     # 检测置信度阈值（低于此值的检测框被忽略）
     YOLO_CONF_THRESHOLD: float = 0.12  # 降低门槛以提升弱类（钥匙/钱包/水杯）召回，代价是偶发误识别

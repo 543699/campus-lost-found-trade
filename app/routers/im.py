@@ -47,7 +47,7 @@ from app.schemas.im import (
 )
 from app.services import audit_service
 from app.services import im_service as im_svc
-from app.services.circulation_guard import ensure_claim_lane
+from app.services.circulation_guard import ensure_claim_lane, ensure_contact_allowed
 
 # 禁链接正则：拦截 http(s)://、www.、HTML 锚点，以及常见外链宿主（防骚扰 / 防导流）。
 _LINK_PATTERN = re.compile(
@@ -113,7 +113,7 @@ def create_session(
     match_id / found_id 至少传其一。
     """
     if body.found_id is not None:
-        found = ensure_claim_lane(db, body.found_id)
+        found = ensure_contact_allowed(db, body.found_id, int(user.id))
         if found is None:
             raise NotFoundError("拾物不存在")
         lost_user_id = int(user.id)
@@ -245,6 +245,8 @@ def send_message(
     if expires is not None and expires <= now:
         raise PermissionError("会话已过期，无法发送消息")
 
+    if session.found_id is not None:
+        ensure_contact_allowed(db, session.found_id, session.lost_user_id)
     # 门控双保险：即便复用旧会话，对端关闭联系时仍拒绝
     if _contact_gateway_blocked(db, session):
         raise PermissionError("对方暂未开启联系")

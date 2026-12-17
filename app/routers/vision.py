@@ -29,7 +29,7 @@ async def predict(
     user: User = Depends(get_current_user),
 ):
     """发布前预识别：返回 AI 识别的类别 / 标签 / 置信度，及可选分类列表（供手动纠偏）。"""
-    check_rate_limit(f"user:{user.id}", 30)
+    check_rate_limit(f"vision:user:{user.id}", 30)
     data = await image.read()
     if not data:
         raise HTTPException(status_code=400, detail="图片内容为空")

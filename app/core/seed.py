@@ -44,6 +44,21 @@ SEED_CATEGORIES = [
 
 def seed_categories(db: Session) -> int:
     """若分类表为空则写入种子分类，返回写入数量。"""
+    from app.core.config import settings
+
+    if settings.YOLO_COCO_MODEL == "smartfind.pt":
+        from app.core.smartfind import CLASS_IDS, WORLD_PROMPTS
+
+        existing = {row.name for row in db.query(Category).all()}
+        # Append only. Keep existing IDs and legacy model metadata intact.
+        names = dict.fromkeys([row[0] for row in SEED_CATEGORIES] + list(CLASS_IDS))
+        if settings.SMARTFIND_WORLD_ENABLED:
+            names.update(dict.fromkeys(WORLD_PROMPTS))
+        missing = [name for name in names if name not in existing]
+        legacy = {name: idx for name, idx, _, _ in SEED_CATEGORIES}
+        db.add_all(Category(name=name, yolo_class_id=legacy.get(name), is_active=1) for name in missing)
+        db.commit()
+        return len(missing)
     if db.query(Category).count() > 0:
         return 0
     for name, yolo_class_id, mode, prompt in SEED_CATEGORIES:

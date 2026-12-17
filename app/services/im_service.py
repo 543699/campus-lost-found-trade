@@ -144,6 +144,7 @@ def session_list_item(db: Session, session: IMSession, user: User) -> IMSessionL
         peer_user=build_peer_user(db, session, user),
         title=build_session_title(db, session),
         last_message_at=last_message_at,
+        last_message_id=last_msg.id if last_msg else None,
         last_message_preview=preview,
         unread=unread,
         status=session.status,

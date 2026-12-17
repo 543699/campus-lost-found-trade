@@ -83,7 +83,7 @@ def enqueue_yolo(db: Session, item_type: str, item_id: int, file_hash: str | Non
     return task
 
 
-def enqueue_clip(db: Session, match_ids: list[int]) -> RecognitionTask:
+def enqueue_clip(db: Session, match_ids: list[int], *, commit: bool = True) -> RecognitionTask:
     """CLIP 精排入队（v17④：取代 FastAPI BackgroundTasks——进程重启不再丢任务）。"""
     task = RecognitionTask(
         task_type="clip",
@@ -91,5 +91,6 @@ def enqueue_clip(db: Session, match_ids: list[int]) -> RecognitionTask:
         payload=json.dumps({"match_ids": [int(m) for m in match_ids]}),
     )
     db.add(task)
-    db.commit()
+    if commit:
+        db.commit()
     return task

@@ -33,6 +33,7 @@ class IMSessionListItem(BaseModel):
     peer_user: PeerUser
     title: str
     last_message_at: Optional[datetime] = None
+    last_message_id: Optional[int] = None
     last_message_preview: Optional[str] = None
     unread: bool = False
     status: int

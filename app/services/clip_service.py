@@ -1,7 +1,7 @@
 """CLIP 跨模态图像相似度服务（P0-③，独立模块，不改动 vision_service）。
 
 封装 OpenAI CLIP（ViT-B/32）的余弦相似度计算，用于增强 ``match_service`` 的照片维度：
-在双方均提供图片字节且 CLIP 可用时，与既有感知哈希按 0.5/0.5 混合。
+双方都有图片时，clip_reorder 计算相似度，仅用于同分候选排序。
 
 兼容性铁律：
 - 整个「导入 + 权重加载 + 推理」均被 try/except 保护；任何失败（CLIP 包缺失 /
@@ -14,17 +14,18 @@
 """
 from __future__ import annotations
 
+from functools import lru_cache
 import io
 import os
 
-from app.core.config import BASE_DIR
+from app.core.config import BASE_DIR, settings
 
 # ---------------- 模块内开关与路径（不改动 config.py） ----------------
 # 主理人可改为 False 以完全禁用 CLIP 跨模态（调用方回退纯感知哈希）。
 CLIP_ENABLED: bool = True
 # CLIP 权重文件（已存在，约 353MB）：weights/clip/ViT-B-32.pt
 CLIP_WEIGHT_PATH: str = os.path.join(BASE_DIR, "weights", "clip", "ViT-B-32.pt")
-CLIP_DEVICE: str = "cpu"
+CLIP_DEVICE: str = settings.YOLO_DEVICE
 
 # 运行时懒加载的模型句柄（首次成功推理后缓存，避免重复加载）。
 _model = None
@@ -46,12 +47,10 @@ def _load_model() -> bool:
         return False
     try:
         import clip  # 仅在首次使用时导入，避免无谓的 torch 加载
-        import torch
-        from PIL import Image
 
         # download_root 指向权重目录：文件已存在则 clip.load 直接加载，不联网下载。
         model, preprocess = clip.load(
-            "ViT-B/32",
+            CLIP_WEIGHT_PATH,
             device=CLIP_DEVICE,
             download_root=os.path.dirname(CLIP_WEIGHT_PATH),
         )
@@ -104,3 +103,47 @@ def image_similarity(bytes_a: bytes, bytes_b: bytes) -> float | None:
         return max(0.0, min(1.0, cos))
     except Exception:
         return None
+
+
+class LocalTextEncoder:
+    """Share the local CLIP checkpoint with YOLO-World without a second download."""
+
+    def __init__(self):
+        if not _load_model():
+            raise RuntimeError("Local CLIP ViT-B/32 unavailable")
+
+    def tokenize(self, prompts):
+        import clip
+        return clip.tokenize(prompts).to(CLIP_DEVICE)
+
+    def encode_text(self, tokens):
+        import torch
+        with torch.no_grad():
+            features = _model.encode_text(tokens).float()
+            return torch.nn.functional.normalize(features, dim=-1).cpu()
+
+def classify_image(image, prompts):
+    """Rank active labels with cached text embeddings. No downloads during inference."""
+    if not prompts or not _load_model():
+        return None
+    import torch
+
+    with torch.no_grad():
+        text = _prompt_vectors(tuple(prompts))
+        pixels = _preprocess(image).unsqueeze(0).to(CLIP_DEVICE)
+        image_vector = torch.nn.functional.normalize(_model.encode_image(pixels).float(), dim=-1)
+        scores = (100 * image_vector @ text.T).softmax(dim=-1)[0]
+        index = int(scores.argmax())
+        return index, float(scores[index])
+
+
+@lru_cache(maxsize=4)
+def _prompt_vectors(prompts):
+    import torch
+
+    encoder = LocalTextEncoder()
+    vectors = []
+    for template in ("a photo of a {}", "a close-up photo of the {}"):
+        tokens = encoder.tokenize([template.format(name) for name in prompts])
+        vectors.append(encoder.encode_text(tokens))
+    return torch.nn.functional.normalize(torch.stack(vectors).mean(0), dim=-1).to(CLIP_DEVICE)
